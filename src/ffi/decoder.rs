@@ -443,23 +443,35 @@ pub struct RawInfoDisp {
     pub offset: u8,
 }
 
-/// Union for raw info from various mutually exclusive vector extensions.
+/// Opaque storage for the kind-specific raw info (the C anonymous `union`): 15 bytes,
+/// 1-byte-aligned. The active member is selected by `RawInfo::encoding`; read it via
+/// [`RawInfo::kind`]. Deliberately opaque bytes rather than a `#[repr(C)]` enum — an
+/// enum is a distinct type that gets rounded up to its 4-byte discriminant alignment,
+/// inserting a byte of padding that shifts the following `RawInfo` fields past their C
+/// offsets (zydis-rs issue #45).
 #[cfg_attr(feature = "serialization", derive(Deserialize, Serialize))]
-#[derive(Clone, Debug, Eq, PartialEq, Hash)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 #[repr(C)]
+pub struct RawInfoKindSpecific([u8; 15]);
+
+/// A safe, tagged view of [`RawInfoKindSpecific`], selected by `RawInfo::encoding`.
+#[cfg_attr(feature = "serialization", derive(Serialize))]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 #[allow(non_snake_case)]
-pub enum RawInfoKindSpecific {
+pub enum RawInfoKind<'a> {
     // Note: this must match the order in `ZydisInstructionEncoding`.
-    Legacy(RawInfoRex),
+    Legacy(&'a RawInfoRex),
     _3DNOW,
-    Xop(RawInfoXop),
-    Vex(RawInfoVex),
-    Evex(RawInfoEvex),
-    Mvex(RawInfoMvex),
+    Xop(&'a RawInfoXop),
+    Vex(&'a RawInfoVex),
+    Evex(&'a RawInfoEvex),
+    Mvex(&'a RawInfoMvex),
 }
 
+// `kind_specific` is opaque byte storage (a C anonymous union), so `Debug` is written
+// by hand to print the active member via `kind()`; every other trait derives normally.
 #[cfg_attr(feature = "serialization", derive(Deserialize, Serialize))]
-#[derive(Clone, Debug, Eq, PartialEq, Hash)]
+#[derive(Clone, Eq, PartialEq, Hash)]
 #[repr(C)]
 #[allow(non_snake_case)]
 pub struct RawInfo {
@@ -467,10 +479,15 @@ pub struct RawInfo {
     pub prefix_count: u8,
     /// Detailed info about the legacy prefixes (including `REX`).
     pub prefixes: [Prefix; MAX_INSTRUCTION_LENGTH],
-    /// Raw info depending on the instruction kind.
+    /// The instruction-encoding; the discriminant for `kind_specific` (C: `encoding2`).
     ///
-    /// Note: this is an anonymous union in the C library.
-    pub kind_specific: RawInfoKindSpecific,
+    /// Note: this duplicates the top-level `DecodedInstruction::encoding`. The C
+    /// library keeps a second copy here purely to occupy the 4-byte slot the union is
+    /// positioned after; the bindings use it to select the active member.
+    pub encoding: InstructionEncoding,
+    /// Raw info depending on the instruction kind (the C anonymous union). Opaque;
+    /// read the typed, active member via [`RawInfo::kind`].
+    kind_specific: RawInfoKindSpecific,
     /// Detailed info about the `ModRM` byte.
     pub modrm: RawInfoModRm,
     /// Detailed info about the `SIB` byte.
@@ -480,6 +497,53 @@ pub struct RawInfo {
     /// Detailed information about immediate-bytes.
     pub imm: [RawImmediateInfo; 2],
 }
+
+impl RawInfo {
+    /// Returns a safe, tagged view of the kind-specific raw info, selecting the active
+    /// union member from `self.encoding`.
+    pub fn kind(&self) -> RawInfoKind<'_> {
+        // SAFETY: each member is an all-`u8` `#[repr(C)]` struct — align 1, every bit
+        // pattern valid — that fits within the 15-byte storage, so reinterpreting a
+        // prefix of `kind_specific` as the member named by `encoding` is sound. (The C
+        // decoder zeroes the whole instruction before decoding, so inactive tail bytes
+        // are zero.)
+        let ptr = self.kind_specific.0.as_ptr();
+        unsafe {
+            match self.encoding {
+                InstructionEncoding::LEGACY => RawInfoKind::Legacy(&*(ptr as *const RawInfoRex)),
+                InstructionEncoding::_3DNOW => RawInfoKind::_3DNOW,
+                InstructionEncoding::XOP => RawInfoKind::Xop(&*(ptr as *const RawInfoXop)),
+                InstructionEncoding::VEX => RawInfoKind::Vex(&*(ptr as *const RawInfoVex)),
+                InstructionEncoding::EVEX => RawInfoKind::Evex(&*(ptr as *const RawInfoEvex)),
+                InstructionEncoding::MVEX => RawInfoKind::Mvex(&*(ptr as *const RawInfoMvex)),
+            }
+        }
+    }
+}
+
+impl core::fmt::Debug for RawInfo {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("RawInfo")
+            .field("prefix_count", &self.prefix_count)
+            .field("prefixes", &self.prefixes)
+            .field("encoding", &self.encoding)
+            .field("kind_specific", &self.kind())
+            .field("modrm", &self.modrm)
+            .field("sib", &self.sib)
+            .field("disp", &self.disp)
+            .field("imm", &self.imm)
+            .finish()
+    }
+}
+
+// Layout lock (zydis-rs issue #45): the kind-specific storage must stay 15 bytes /
+// align 1 so it introduces no padding and the following `modrm`/`sib`/`disp`/`imm`
+// keep their C offsets. A `#[repr(C)]` enum here would be 4-aligned and round up to 20
+// bytes, reintroducing the +1-byte shift this fixes.
+const _: () = {
+    assert!(core::mem::size_of::<RawInfoKindSpecific>() == 15);
+    assert!(core::mem::align_of::<RawInfoKindSpecific>() == 1);
+};
 
 #[cfg_attr(feature = "serialization", derive(Deserialize, Serialize))]
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
