@@ -142,8 +142,13 @@ impl FormatterBuffer {
     }
 
     /// Restores a previously saved buffer-state.
+    ///
+    /// # Safety
+    ///
+    /// `state` must have been returned by [`remember`](Self::remember) on this
+    /// same buffer.
     #[inline]
-    pub fn restore(&mut self, state: FormatterBufferState) -> Result<()> {
+    pub unsafe fn restore(&mut self, state: FormatterBufferState) -> Result<()> {
         unsafe { ZydisFormatterBufferRestore(self, state).into() }
     }
 }
