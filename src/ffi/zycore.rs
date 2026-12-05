@@ -14,12 +14,17 @@ impl ZyanString {
     /// Create a new `ZyanString`, using the given `buffer` for storage.
     #[inline]
     pub fn new(buffer: &mut [u8]) -> Result<Self> {
-        Self::new_ptr(buffer.as_mut_ptr(), buffer.len())
+        unsafe { Self::new_ptr(buffer.as_mut_ptr(), buffer.len()) }
     }
 
     /// Create a new `ZyanString` from a given buffer and a capacity.
+    ///
+    /// # Safety
+    ///
+    /// `buffer` must be valid for reads and writes of `capacity` bytes for as
+    /// long as the returned `ZyanString` is used.
     #[inline]
-    pub fn new_ptr(buffer: *mut u8, capacity: usize) -> Result<Self> {
+    pub unsafe fn new_ptr(buffer: *mut u8, capacity: usize) -> Result<Self> {
         unsafe {
             let mut string = MaybeUninit::uninit();
             ZyanStringInitCustomBuffer(string.as_mut_ptr(), buffer as *mut c_char, capacity)
